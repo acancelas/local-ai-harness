@@ -45,7 +45,7 @@ async function readJson(req) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 function sameToken(actual,expected) {
-  return typeof actual==="string" && actual.length===expected.length && timingSafeEqual(Buffer.from(actual),Buffer.from(expected));
+  return typeof actual==="string" && /^[a-f0-9]{64}$/.test(actual) && timingSafeEqual(Buffer.from(actual),Buffer.from(expected));
 }
 function headers(res) {
   res.setHeader("Cache-Control","no-store");
