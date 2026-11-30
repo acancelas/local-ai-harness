@@ -72,3 +72,16 @@ test("internal bridge requires separate service credentials and disables UI by d
   assert.equal(await call("/",{Host:"local-ai-harness:"+port,Authorization:"Bearer "+serviceKey}),404);
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
+
+test("optional internal dashboard does not leak session token without distinct UI key",async()=>{
+ const token="a".repeat(64),serviceKey="b".repeat(64),uiKey="c".repeat(64);
+ const runtime={status:async()=>({available:false,queueDepth:0})};
+ const {server}=createHarness({runtime,loadState:async()=>({modules:[]}),token,serviceKey,uiKey,internal:true,port:0});
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));const url="http://127.0.0.1:"+server.address().port;
+ try{
+  const blocked=await fetch(url);assert.equal(blocked.status,401);assert.equal((await blocked.text()).includes(token),false);
+  const authorization="Basic "+Buffer.from("local-ai:"+uiKey).toString("base64");
+  const page=await fetch(url,{headers:{Authorization:authorization}});assert.equal(page.status,200);assert.match(await page.text(),new RegExp(token));
+  const status=await fetch(url+"/api/status",{headers:{Authorization:authorization,"X-Local-AI-Token":token}});assert.equal(status.status,200);
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});

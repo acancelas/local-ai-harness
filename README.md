@@ -16,7 +16,7 @@ Open http://127.0.0.1:4178. The dashboard starts with no models and no modules. 
 
 ## Reuse a model instead of downloading it twice
 
-Obtain or reuse a verified GGUF and compatible llama-server from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases). Review binary provenance, license and SHA-256. A recommended starting candidate is [Qwen3 4B GGUF](https://huggingface.co/Qwen/Qwen3-4B-GGUF). Compute the local model hash and compare to the publisher's independently trusted hash before registering. No model weights or binaries are bundled. Do not copy existing weights just to register them.
+Obtain or reuse a verified GGUF and compatible llama-server from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases). Review binary provenance, license and SHA-256. A recommended starting candidate is [Qwen3 4B GGUF](https://huggingface.co/Qwen/Qwen3-4B-GGUF). Compute the local model hash and compare to the publisher's independently trusted hash before registering. No model weights or binaries are bundled. Download models explicitly from their publishers before registering them; this preview intentionally has no automated downloader. Do not copy existing weights just to register them.
 
 ```sh
 node cli.mjs model add --id qwen3-4b-q4 --file "/absolute/path/model.gguf" --sha256 "<verified-64-hex-digest>"
