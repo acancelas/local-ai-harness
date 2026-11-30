@@ -1,67 +1,69 @@
-# Local AI Harness
+# Local AI Harness · minimal modular core
 
-Developer preview 0.1.0 — by Alejandro Cancelas. A small, real local inference platform designed for demonstrations and learning. Not a signed installer, enterprise server or security certification.
+Developer preview 0.2.0 by Alejandro Cancelas. One local language runtime per installation, independent of optional modules. No proprietary lab or AuditorIA implementation, datasets or prompts are included. No Ollama dependency; llama.cpp is the initial provider. No npm dependencies; Node.js 22+ is required for this source preview.
 
-The harness talks to Ollama only on 127.0.0.1:11434 and serves an authenticated session API on 127.0.0.1:4178. Private Chat is the first browser module. Private Meetings uses the same API for optional summaries. No model is downloaded by the harness. No cloud API keys, analytics, tool execution, automatic module installation or persistent chat history.
-
-## Quick start (Windows / macOS / Linux)
-
-Install [Node.js 22+](https://nodejs.org/) and [Ollama](https://ollama.com/download) using their official instructions. Review the [Qwen3 4B model](https://ollama.com/library/qwen3:4b), license and machine capacity. Use a smaller approved local tag if necessary. The model weights are about 2.5 GB for this tag; runtime memory is additional.
-
-Clone into the same parent directory (run in Terminal or PowerShell):
+## Start with nothing installed
 
 ```sh
-git clone https://github.com/acancelas/local-ai-sdk.git
 git clone https://github.com/acancelas/local-ai-harness.git
-git clone https://github.com/acancelas/local-ai-module-chat.git
-git clone https://github.com/acancelas/local-ai-module-meetings.git
 cd local-ai-harness
-```
-
-With Ollama running, download once and inspect the local model list:
-
-```sh
-ollama pull qwen3:4b
-ollama list
+node cli.mjs init
 node --test
 node server.mjs
 ```
 
-Open **http://127.0.0.1:4178** (use the numeric address, not localhost). Select the installed model, submit a synthetic prompt and review the response. Stop with Ctrl+C. Restarting invalidates the ephemeral session token. If models are absent, check Ollama and its local tag; the harness never pulls a missing model.
+Open http://127.0.0.1:4178. The dashboard starts with no models and no modules. No SDK, Git checkout of another repo, Clerk login, runtime or network connection is required to open it. Stop with Ctrl+C.
 
-Before disconnecting the network, check the installed model and disable cloud functionality in your Ollama configuration where supported; see [local FAQ](https://docs.ollama.com/faq) and [cloud FAQ](https://docs.ollama.com/cloud/faq). Ollama has cloud models; merely using its localhost API does not prove offline execution. Start with reviewed local weights, block outbound traffic for the runtime as appropriate, then perform a real offline demonstration with synthetic data. The harness explicitly rejects cloud-named tags and only uses locally installed allowlisted models; these are defense-in-depth, not a proof of air-gapping. Do not bind either service to a public or LAN interface.
+## Reuse a model instead of downloading it twice
 
-Optional model allowlist (example, only after confirming local tags and available memory):
+Obtain or reuse a verified GGUF and compatible llama-server from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases). Review binary provenance, license and SHA-256. A recommended starting candidate is [Qwen3 4B GGUF](https://huggingface.co/Qwen/Qwen3-4B-GGUF). Compute the local model hash and compare to the publisher's independently trusted hash before registering. No model weights or binaries are bundled. Do not copy existing weights just to register them.
 
 ```sh
-LOCAL_AI_MODELS=qwen3:4b,qwen3:1.7b node server.mjs
-```
-
-PowerShell:
-
-```powershell
-$env:LOCAL_AI_MODELS = "qwen3:4b,qwen3:1.7b"
+node cli.mjs model add --id qwen3-4b-q4 --file "/absolute/path/model.gguf" --sha256 "<verified-64-hex-digest>"
+node cli.mjs runtime managed --executable "/absolute/path/llama-server" --port 8081
 node server.mjs
 ```
 
-## API and modules
+Use actual paths (on Windows, the compatible .exe). Managed mode launches one local llama-server with the registered file and alias, a generated runtime key and offline/no-agent flags. The executable must support the flags used in lib/runtime.mjs; verify with its --help. Model switching: stop the harness, select another verified model with `node cli.mjs model use --id ID`, restart. Removing a registry entry does not delete the GGUF or any user data.
 
-The SDK at the adjacent repository provides the client. The current session token is displayed in the harness terminal; only use it in a trusted local shell. See [SDK](https://github.com/acancelas/local-ai-sdk). Module manifests are displayed by `/api/status` (session token required); only known checked-out UI files are served. No arbitrary modules, URLs, remote code or model tools run through this preview.
+### Attach an existing llama.cpp instead
 
+Do not start a second runtime. For an existing authenticated loopback llama-server, use the actual reported model ID (normally its file path unless configured with --alias):
+
+```sh
+node cli.mjs model add --id existing-model --file "/path/to/same.gguf" --sha256 "<verified-digest>" --served-id "<id returned by /v1/models>"
+node cli.mjs model use --id existing-model
+node cli.mjs runtime attached --origin http://127.0.0.1:8081 --key-file "/path/to/runtime-key"
+node server.mjs
 ```
-GET /api/status
-GET /api/models
-POST /api/chat   {"model":"qwen3:4b","messages":[{"role":"user","content":"Hello"}]}
+
+The attached mode checks the referenced local file hash and the runtime's served model ID. That is not cryptographic attestation of the external process. Keep the existing runtime locked to its verified model and network boundary. The private Docker lab has a separate, opt-in migration overlay in its own repository; the host cannot reach its internal llama.cpp port directly.
+
+## Install only the modules you need
+
+Each module is a trusted local checkout with a manifest. Clone a specific reviewed version separately, then register it:
+
+```sh
+node cli.mjs module install --path "../local-ai-module-chat" --trust
+node cli.mjs module install --path "../local-ai-module-meetings" --trust
+node cli.mjs module remove --id acancelas.private-chat
 ```
 
-All API routes require header `X-Local-AI-Token`. Direct browser access via the local UI uses the ephemeral token embedded in the page. One request at a time; no automatic cloud fallback.
+The dashboard reads installed manifests dynamically. No module is hardcoded; the UI exists even when none are installed. Browser modules use local static assets pinned by SHA-256 at registration, and changed assets must be explicitly reapproved. CLI and external-app entries supply instructions; the core does not launch arbitrary native module code. Removal unregisters the module, not its checkout or documents. The SDK is for developers and optional CLI clients, not a dependency of the core. See [module contract](docs/modules.md).
 
-## Security / limitations
+## API and security
 
-Loopback, origin/Host checks, no redirects, short-lived session token, bounded text and response, no prompt logging by this code. These do not protect against local malware, malicious local modules, Ollama itself, browser extensions, OS caches, swap or logs. Review the installed runtime and network controls. For confidential data, validate permissions, data lifecycle, model quality and actual network behavior first. No remote or multi-user deployment. No packaged installers yet. Nemotron and other providers are not supported or benchmarked by this version.
+- Browser/local trusted CLI: GET /api/status, GET /api/models, POST /api/infer (or /api/chat), X-Local-AI-Token from the current terminal session. Token rotates at restart; don't share terminal or commit it.
+- Request: messages with text roles; optional model, modelSha256, temperature, maxTokens, seed, schema. Output: content, model, modelSha256, usage, durationMs, doneReason; structured output additionally returns output.
+- Structured responses support a documented restricted JSON Schema subset (objects, arrays, primitive types, enum, const, bounds, required and additionalProperties); unsupported constructs such as remote references fail closed. Schema validation is not factual or policy validation.
+- Single inference at a time, bounded queue of 8. No tool execution, attachments, automatic cloud fallback or arbitrary remote provider.
+- Native service binds to 127.0.0.1 only. Explicit Docker internal mode supports only fixed internal service names and a distinct service key, with the private deployment responsible for network isolation; see docs/integration.md.
+- Static modules are trusted same-origin code, not sandboxed. The CSP blocks external connections and the API has no arbitrary filesystem or network operation. A manifest is not a permission enforcement boundary against a malicious locally executed CLI or browser module.
+- No persistent prompt history in the core. Host, runtime, browser and modules have their own storage and logs. Verify outbound network controls and offline operation separately with synthetic data.
+- Configuration lives in LOCAL_AI_HOME or ~/.local-ai. Model paths are referenced, not copied. Stop/restart on model/runtime change. Register only one reviewed source at a time. Never use real sensitive content until verified.
 
-## Testing
+This is source-based installation, not a signed desktop installer, model download manager, package marketplace or shared enterprise server. Model and module releases, automatic updates, license approval and platform validation remain release gates. Original code license Apache-2.0 is proposed; no license is granted yet. Upstream models/runtime retain their own terms.
 
-`node --test` tests the local HTTP server using a mock runtime (not actual LLM performance). See [demo checklist](docs/demo.md). Run real hardware smoke tests before showing results externally.
+## QA
 
-Original source license: Apache-2.0 proposed; owner approval and LICENSE publication pending. Model and runtime terms are separate.
+Run node --test on a real Node 22+ checkout. Mock tests do not establish model quality, offline guarantees or compatibility with a specific llama-server binary. Keep the existing lab intact until its migration smoke tests pass.

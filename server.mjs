@@ -1,107 +1,84 @@
 import http from "node:http";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes,timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { extname } from "node:path";
 import { pathToFileURL } from "node:url";
-import { API_VERSION, HARNESS_PORT, MAX_BODY, validateModel, validateMessages, validateManifest, requestLocal } from "../local-ai-sdk/index.mjs";
+import { totalmem,freemem,arch,platform,availableParallelism } from "node:os";
+import { API_VERSION,PORT,MAX_BODY,assert,id,assetPath } from "./lib/contracts.mjs";
+import { home,readState,configuration,moduleAsset,publicModules } from "./lib/state.mjs";
+import { Runtime,readKey } from "./lib/runtime.mjs";
 
-const DEFAULT_MODELS = ["qwen3:4b"];
-const SESSION_HOST = "127.0.0.1";
-const dirs = [
-  ["chat","../local-ai-module-chat/"],
-  ["meetings","../local-ai-module-meetings/"]
-];
-const chatRoot = new URL(dirs[0][1], import.meta.url);
-
-export function createRuntime(models=DEFAULT_MODELS) {
-  const allowed=new Set(models.map(validateModel));
-  async function installed() {
-    const data=await requestLocal(11434,"/api/tags",{timeout:10000});
-    return (Array.isArray(data.models)?data.models:[]).filter(m=>allowed.has(m.name) && Number.isFinite(m.size) && m.size>0 && !m.remote_host && !m.remote_model).map(m=>({name:m.name,size:m.size,digest:m.digest||null}));
+const MIME={".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".mjs":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8",".json":"application/json",".svg":"image/svg+xml",".png":"image/png",".jpg":"image/jpeg",".webp":"image/webp"};
+const PUBLIC_ERRORS=new Set(["INVALID_MESSAGES","INVALID_MESSAGE","INVALID_MESSAGE_LENGTH","INVALID_PARAMETERS","INVALID_ID","INVALID_SHA256","UNSUPPORTED_SCHEMA","INVALID_SCHEMA_PROPERTIES","INVALID_SCHEMA_REQUIRED","INVALID_SCHEMA_ITEMS","INVALID_SCHEMA_ADDITIONAL","INVALID_SCHEMA_BOUND","INVALID_SCHEMA_ENUM","INVALID_SCHEMA_CONST","INVALID_SCHEMA_PROPERTY","INVALID_SCHEMA_ANNOTATION","SCHEMA_TOO_LARGE","NO_ACTIVE_MODEL","MODEL_NOT_ACTIVE","MODEL_SHA_MISMATCH","RUNTIME_QUEUE_FULL","RUNTIME_UNAVAILABLE","RUNTIME_NOT_CONFIGURED_OR_STOPPED","RUNTIME_MODEL_MISMATCH","RUNTIME_TIMEOUT","RUNTIME_RESPONSE_INVALID","RUNTIME_RESPONSE_INCOMPLETE","RUNTIME_JSON_INVALID","RUNTIME_SCHEMA_VIOLATION","RUNTIME_RESPONSE_TOO_LARGE","MODULE_CHANGED_REAPPROVE","ASSET_NOT_DECLARED","INVALID_ASSET_PATH","INVALID_JSON","BODY_TOO_LARGE"]);
+function errorCode(e){return PUBLIC_ERRORS.has(e?.message)?e.message:"LOCAL_OPERATION_FAILED";}
+function safeEqual(a,b){return typeof a==="string"&&typeof b==="string"&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));}
+function send(res,code,value,type="application/json; charset=utf-8"){
+ res.writeHead(code,{"Content-Type":type,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; worker-src 'none'"});
+ res.end(type.startsWith("application/json")?JSON.stringify(value):value);
+}
+async function body(req){
+ assert(req.headers["content-type"]?.split(";")[0].trim()==="application/json","INVALID_JSON");
+ assert(Number(req.headers["content-length"]||0)<=MAX_BODY,"BODY_TOO_LARGE");const chunks=[];let size=0;
+ for await(const b of req){size+=b.length;assert(size<=MAX_BODY,"BODY_TOO_LARGE");chunks.push(b);}
+ try{return JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{throw new Error("INVALID_JSON");}
+}
+function device(){return {platform:platform(),arch:arch(),memoryBytes:totalmem(),freeMemoryBytes:freemem(),logicalProcessors:availableParallelism()};}
+export function createHarness({runtime,loadState=()=>readState(),token=randomBytes(32).toString("hex"),serviceKey=null,internal=false,port=PORT}={}){
+ assert(/^[a-f0-9]{64}$/.test(token),"INVALID_TOKEN");
+ const server=http.createServer(async(req,res)=>{
+  const actualPort=server.address()?.port||port,authority="127.0.0.1:"+actualPort;
+  const host=req.headers.host,path=req.url?.split("?")[0];
+  const service=internal&&host==="local-ai-harness:"+actualPort;
+  if(service){
+   if(req.headers.origin||req.headers["sec-fetch-site"]||!serviceKey||!safeEqual(req.headers.authorization,"Bearer "+serviceKey))return send(res,401,{error:"SERVICE_AUTH_REQUIRED"});
+   try{
+    if(req.method==="GET"&&path==="/api/service/status"){const s=await runtime.status();return send(res,s.available?200:503,{...s,error:s.available?null:"RUNTIME_UNAVAILABLE"});}
+    if(req.method==="POST"&&path==="/api/service/infer")return send(res,200,await runtime.infer(await body(req)));
+    return send(res,404,{error:"NOT_FOUND"});
+   }catch(e){const code=errorCode(e);return send(res,code==="RUNTIME_QUEUE_FULL"?429:code.startsWith("INVALID")||code==="UNSUPPORTED_SCHEMA"?400:503,{error:code});}
   }
-  return {
-    models:installed,
-    async chat(model,messages) {
-      validateModel(model); const clean=validateMessages(messages);
-      if (!(await installed()).some(m=>m.name===model)) throw new Error("Model is not in the installed local allowlist.");
-      const r=await requestLocal(11434,"/api/chat",{method:"POST",body:{model,messages:clean,stream:false,think:false,options:{num_ctx:4096,num_predict:768,temperature:0.2}}});
-      if(typeof r.message?.content!=="string"||!r.message.content.trim())throw new Error("Empty model response.");
-      return {model,content:r.message.content,usage:{promptTokens:r.prompt_eval_count??null,outputTokens:r.eval_count??null},durationMs:typeof r.total_duration==="number"?Math.round(r.total_duration/1e6):null,doneReason:r.done_reason??null};
-    }
-  };
+  if(host!==authority||(req.headers.origin&&req.headers.origin!=="http://"+authority)||req.headers["sec-fetch-site"]==="cross-site")return send(res,403,{error:"LOCAL_ORIGIN_REQUIRED"});
+  try{
+   if(req.method==="GET"&&["/","/app.js","/app.css"].includes(path)){
+    const name=path==="/"?"index.html":path.slice(1);let b=await readFile(new URL("public/"+name,import.meta.url));
+    if(name==="index.html")b=b.toString("utf8").replace("__SESSION_TOKEN__",token);
+    return send(res,200,b,MIME[extname(name)]);
+   }
+   if(req.method==="GET"&&path?.startsWith("/modules/")){
+    const match=/^\/modules\/([a-z0-9][a-z0-9._-]{0,100})\/(.+)$/.exec(path);assert(match,"INVALID_ASSET_PATH");id(match[1]);const name=assetPath(match[2]);
+    const entry=(await loadState()).modules.find(m=>m.manifest.id===match[1]);if(!entry)return send(res,404,{error:"MODULE_NOT_INSTALLED"});
+    let b=await moduleAsset(entry,name);
+    if(name.endsWith(".html"))b=b.toString("utf8").replaceAll("__SESSION_TOKEN__",token);
+    return send(res,200,b,MIME[extname(name)]);
+   }
+   if(!safeEqual(req.headers["x-local-ai-token"],token))return send(res,401,{error:"SESSION_TOKEN_REQUIRED"});
+   if(req.method==="GET"&&path==="/api/status"){
+    const state=await loadState(),status=await runtime.status();return send(res,200,{apiVersion:API_VERSION,provider:"llama.cpp",modules:publicModules(state),...status,error:status.available?null:"RUNTIME_UNAVAILABLE",device:device(),cloudFallback:false});
+   }
+   if(req.method==="GET"&&path==="/api/models"){
+    const status=await runtime.status();return send(res,200,{models:status.available?[{id:runtime.model.id,name:runtime.model.id,sha256:runtime.model.sha256}]:[]});
+   }
+   if(req.method==="POST"&&(path==="/api/infer"||path==="/api/chat"))return send(res,200,await runtime.infer(await body(req)));
+   return send(res,404,{error:"NOT_FOUND"});
+  }catch(e){const code=errorCode(e);return send(res,code==="RUNTIME_QUEUE_FULL"?429:code.startsWith("INVALID")||code==="UNSUPPORTED_SCHEMA"?400:code==="MODULE_CHANGED_REAPPROVE"?409:503,{error:code});}
+ });
+ server.requestTimeout=300000;server.headersTimeout=10000;
+ return {server,token};
 }
-async function moduleList() {
-  const result=[];
-  for(const [name,dir] of dirs) {
-    try {const manifest=validateManifest(JSON.parse(await readFile(new URL(dir+"module.json",import.meta.url),"utf8")));result.push({id:manifest.id,name:manifest.name,version:manifest.version,capabilities:manifest.capabilities});}
-    catch {result.push({id:name,status:"missing-or-incompatible"});}
-  }
-  return result;
+async function main(){
+ const dir=home(),internal=process.env.LOCAL_AI_INTERNAL_NETWORK==="1",config=configuration(await readState(dir));
+ const serviceKey=internal?await readKey(process.env.LOCAL_AI_SERVICE_KEY_FILE):null;
+ if(internal)assert(/^[a-f0-9]{64}$/.test(serviceKey),"INVALID_SERVICE_KEY");
+ const runtime=new Runtime(config,{dir,internal});
+ try{await runtime.start();}catch(e){runtime.failure=errorCode(e);console.error("Runtime not ready; dashboard remains available. Check configuration and verified files.");}
+ const {server,token}=createHarness({runtime,loadState:()=>readState(dir),internal,serviceKey});
+ const shutdown=async()=>{server.close();await runtime.stop();};
+ process.once("SIGINT",()=>{void shutdown();});process.once("SIGTERM",()=>{void shutdown();});
+ server.on("error",async()=>{console.error("Unable to start Local AI on port 4178.");await runtime.stop();process.exitCode=1;});
+ server.listen(PORT,internal?"0.0.0.0":"127.0.0.1",()=>{
+  console.log("Local AI dashboard: http://127.0.0.1:"+PORT);
+  console.log("Session token for trusted local CLI clients: "+token);
+  console.log("No automatic downloads, external inference or cloud fallback. Validate offline execution.");
+ });
 }
-async function readJson(req) {
-  if(req.headers["content-type"]?.split(";")[0].trim()!=="application/json")throw new Error("Expected JSON.");
-  const chunks=[];let size=0;
-  if(Number(req.headers["content-length"]||0)>MAX_BODY)throw new Error("Request too large.");
-  for await (const chunk of req) {size+=chunk.length;if(size>MAX_BODY)throw new Error("Request too large.");chunks.push(chunk);}
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-}
-function sameToken(actual,expected) {
-  return typeof actual==="string" && /^[a-f0-9]{64}$/.test(actual) && timingSafeEqual(Buffer.from(actual),Buffer.from(expected));
-}
-function headers(res) {
-  res.setHeader("Cache-Control","no-store");
-  res.setHeader("X-Content-Type-Options","nosniff");
-  res.setHeader("Referrer-Policy","no-referrer");
-  res.setHeader("Content-Security-Policy","default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'");
-  res.setHeader("X-Frame-Options","DENY");
-}
-function send(res,status,value,type="application/json; charset=utf-8") {
-  res.writeHead(status,{"Content-Type":type});
-  res.end(type.startsWith("application/json")?JSON.stringify(value):value);
-}
-export function createHarness({runtime=createRuntime(),token=randomBytes(32).toString("hex"),port=HARNESS_PORT}={}) {
-  if(!/^[a-f0-9]{64}$/.test(token))throw new Error("Invalid session token.");
-  let busy=false;
-  const server=http.createServer(async(req,res)=>{
-    headers(res);
-    const authority=SESSION_HOST+":"+(server.address()?.port||port);
-    // Reject DNS rebinding and cross-origin browser requests. Not a multi-user boundary.
-    if(req.headers.host!==authority || (req.headers.origin&&req.headers.origin!=="http://"+authority) || req.headers["sec-fetch-site"]==="cross-site")return send(res,403,{error:"Local origin required."});
-    if(req.method==="GET"&&req.url==="/") {
-      try {const html=(await readFile(new URL("public/index.html",chatRoot),"utf8")).replace("__SESSION_TOKEN__",token);return send(res,200,html,"text/html; charset=utf-8");}
-      catch{return send(res,503,"Clone the adjacent local-ai-module-chat repository to enable the UI.","text/plain; charset=utf-8");}
-    }
-    const assets={"/chat.js":["public/chat.js","text/javascript; charset=utf-8"],"/chat.css":["public/chat.css","text/css; charset=utf-8"]};
-    if(req.method==="GET"&&Object.hasOwn(assets,req.url)) {
-      try{return send(res,200,await readFile(new URL(assets[req.url][0],chatRoot),"utf8"),assets[req.url][1]);}catch{return send(res,404,{error:"Asset missing."});}
-    }
-    if(!sameToken(req.headers["x-local-ai-token"],token))return send(res,401,{error:"Session token required."});
-    if(req.method==="GET"&&req.url==="/api/status")return send(res,200,{apiVersion:API_VERSION,provider:"ollama-loopback",modules:await moduleList(),cloudFallback:false,offlineVerified:false});
-    if(req.method==="GET"&&req.url==="/api/models"){
-      try{return send(res,200,{models:await runtime.models()});}catch{return send(res,503,{error:"Ollama not reachable. Start the local runtime and check installed models."});}
-    }
-    if(req.method==="POST"&&req.url==="/api/chat"){
-      if(busy)return send(res,409,{error:"Another inference is running."});
-      let body;
-      try{body=await readJson(req);validateModel(body.model);validateMessages(body.messages);}catch{return send(res,400,{error:"Invalid or oversized request."});}
-      if(busy)return send(res,409,{error:"Another inference is running."});
-      busy=true;
-      try{return send(res,200,await runtime.chat(body.model,body.messages));}
-      catch{return send(res,503,{error:"Local inference failed. Check the installed model, runtime and memory; no cloud fallback."});}
-      finally{busy=false;}
-    }
-    return send(res,404,{error:"Not found."});
-  });
-  server.requestTimeout=200000;server.headersTimeout=10000;
-  return {server,token};
-}
-if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
-  const models=(process.env.LOCAL_AI_MODELS||DEFAULT_MODELS.join(",")).split(",").map(s=>s.trim()).filter(Boolean);
-  const {server,token}=createHarness({runtime:createRuntime(models)});
-  server.on("error",()=>{console.error("Cannot listen on 127.0.0.1:4178.");process.exitCode=1;});
-  server.listen(HARNESS_PORT,SESSION_HOST,()=>{
-    console.log("Local AI — http://127.0.0.1:"+HARNESS_PORT);
-    console.log("Session token for trusted CLI modules only: "+token);
-    console.log("Allowed model tags: "+models.join(", "));
-    console.log("Use synthetic data until offline operation and host security are verified.");
-  });
-}
+if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)main().catch(e=>{console.error(errorCode(e));process.exitCode=1;});

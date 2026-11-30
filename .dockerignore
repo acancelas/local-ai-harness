@@ -1,0 +1,4 @@
+.git
+*.gguf
+.env*
+node_modules
