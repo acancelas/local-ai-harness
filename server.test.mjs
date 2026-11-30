@@ -57,3 +57,18 @@ test("attached llama adapter shares a runtime; schema failure is closed",async()
  assert.equal((await r.infer(input)).output.answer,"ok");bad=true;await assert.rejects(()=>r.infer(input),/RUNTIME_SCHEMA_VIOLATION/);assert.equal(r.pending,0);await r.stop();
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test("internal bridge requires separate service credentials and disables UI by default",async()=>{
+ const token="a".repeat(64),serviceKey="b".repeat(64),runtime={status:async()=>({available:true,queueDepth:0}),infer:async()=>({content:"synthetic"})};
+ const {server}=createHarness({runtime,loadState:async()=>({modules:[]}),token,serviceKey,internal:true,port:0});
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+ const port=server.address().port,url="http://127.0.0.1:"+port;
+ const call=async(path,headers)=>{const {request}=await import("node:http");return new Promise((resolve,reject)=>{const req=request(url+path,{headers},res=>{res.resume();res.on("end",()=>resolve(res.statusCode));});req.on("error",reject);req.end();});};
+ try{
+  assert.equal((await fetch(url)).status,404);
+  assert.equal(await call("/api/service/status",{Host:"local-ai-harness:"+port,Authorization:"Bearer "+token}),401);
+  assert.equal(await call("/api/service/status",{Host:"local-ai-harness:"+port,Authorization:"Bearer "+serviceKey}),200);
+  assert.equal(await call("/api/service/status",{Host:"local-ai-harness:"+port,Authorization:"Bearer "+serviceKey,Origin:"http://example.invalid"}),401);
+  assert.equal(await call("/",{Host:"local-ai-harness:"+port,Authorization:"Bearer "+serviceKey}),404);
+ }finally{await new Promise(resolve=>server.close(resolve));}
+});

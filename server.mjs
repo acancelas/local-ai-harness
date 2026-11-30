@@ -14,7 +14,7 @@ function errorCode(e){return PUBLIC_ERRORS.has(e?.message)?e.message:"LOCAL_OPER
 function safeEqual(a,b){return typeof a==="string"&&typeof b==="string"&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));}
 function send(res,code,value,type="application/json; charset=utf-8"){
  res.writeHead(code,{"Content-Type":type,"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; worker-src 'none'"});
- res.end(type.startsWith("application/json")?JSON.stringify(value):value);
+ res.end(Buffer.isBuffer(value)?value:type.startsWith("application/json")?JSON.stringify(value):value);
 }
 async function body(req){
  assert(req.headers["content-type"]?.split(";")[0].trim()==="application/json","INVALID_JSON");
@@ -23,7 +23,7 @@ async function body(req){
  try{return JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{throw new Error("INVALID_JSON");}
 }
 function device(){return {platform:platform(),arch:arch(),memoryBytes:totalmem(),freeMemoryBytes:freemem(),logicalProcessors:availableParallelism()};}
-export function createHarness({runtime,loadState=()=>readState(),token=randomBytes(32).toString("hex"),serviceKey=null,internal=false,port=PORT}={}){
+export function createHarness({runtime,loadState=()=>readState(),token=randomBytes(32).toString("hex"),serviceKey=null,uiKey=null,internal=false,port=PORT}={}){
  assert(/^[a-f0-9]{64}$/.test(token),"INVALID_TOKEN");
  const server=http.createServer(async(req,res)=>{
   const actualPort=server.address()?.port||port,authority="127.0.0.1:"+actualPort;
@@ -38,6 +38,16 @@ export function createHarness({runtime,loadState=()=>readState(),token=randomByt
    }catch(e){const code=errorCode(e);return send(res,code==="RUNTIME_QUEUE_FULL"?429:code.startsWith("INVALID")||code==="UNSUPPORTED_SCHEMA"?400:503,{error:code});}
   }
   if(host!==authority||(req.headers.origin&&req.headers.origin!=="http://"+authority)||req.headers["sec-fetch-site"]==="cross-site")return send(res,403,{error:"LOCAL_ORIGIN_REQUIRED"});
+  if(internal){
+   // A Host header alone is not authentication inside a container network.
+   // The optional browser interface uses a separate operator-held Basic key.
+   if(!uiKey)return send(res,404,{error:"INTERNAL_UI_DISABLED"});
+   const expected="Basic "+Buffer.from("local-ai:"+uiKey).toString("base64");
+   if(!safeEqual(req.headers.authorization,expected)){
+    res.setHeader("WWW-Authenticate",'Basic realm="Local AI", charset="UTF-8"');
+    return send(res,401,{error:"LOCAL_UI_AUTH_REQUIRED"});
+   }
+  }
   try{
    if(req.method==="GET"&&["/","/app.js","/app.css"].includes(path)){
     const name=path==="/"?"index.html":path.slice(1);let b=await readFile(new URL("public/"+name,import.meta.url));
@@ -69,15 +79,18 @@ async function main(){
  const dir=home(),internal=process.env.LOCAL_AI_INTERNAL_NETWORK==="1",config=configuration(await readState(dir));
  const serviceKey=internal?await readKey(process.env.LOCAL_AI_SERVICE_KEY_FILE):null;
  if(internal)assert(/^[a-f0-9]{64}$/.test(serviceKey),"INVALID_SERVICE_KEY");
+ const uiKey=internal&&process.env.LOCAL_AI_UI_KEY_FILE?await readKey(process.env.LOCAL_AI_UI_KEY_FILE):null;
+ if(uiKey)assert(/^[a-f0-9]{64}$/.test(uiKey)&&uiKey!==serviceKey,"INVALID_UI_KEY");
  const runtime=new Runtime(config,{dir,internal});
  try{await runtime.start();}catch(e){runtime.failure=errorCode(e);console.error("Runtime not ready; dashboard remains available. Check configuration and verified files.");}
- const {server,token}=createHarness({runtime,loadState:()=>readState(dir),internal,serviceKey});
+ const {server,token}=createHarness({runtime,loadState:()=>readState(dir),internal,serviceKey,uiKey});
  const shutdown=async()=>{server.close();await runtime.stop();};
  process.once("SIGINT",()=>{void shutdown();});process.once("SIGTERM",()=>{void shutdown();});
  server.on("error",async()=>{console.error("Unable to start Local AI on port 4178.");await runtime.stop();process.exitCode=1;});
  server.listen(PORT,internal?"0.0.0.0":"127.0.0.1",()=>{
   console.log("Local AI dashboard: http://127.0.0.1:"+PORT);
-  console.log("Session token for trusted local CLI clients: "+token);
+  if(!internal)console.log("Session token for trusted local CLI clients: "+token);
+  else console.log(uiKey?"Internal service and authenticated local UI configured.":"Internal service only; browser UI disabled.");
   console.log("No automatic downloads, external inference or cloud fallback. Validate offline execution.");
  });
 }
