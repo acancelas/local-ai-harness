@@ -7,3 +7,7 @@ For a trusted Docker Compose private network only, set LOCAL_AI_INTERNAL_NETWORK
 Internal mode uses the environment's active model without copying it. Restart after any change. An external runtime identity check is not process attestation. Test /v1/models exact ID against the actual pinned runtime and verify offline behavior. The Lab overlay is not a production deployment and must be applied explicitly after backup.
 
 The optional local browser endpoint now provides a minimal launcher; register a trusted browser module and explicitly select it as home if a full interface is needed. Use the existing separate Basic UI key in internal mode. No new network exposure or deployment is required by this source change.
+
+## Optional authorized web access
+
+See [web-connector.md](web-connector.md). Disabled by default; enable only on a verified loopback installation.
