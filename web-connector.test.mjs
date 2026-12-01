@@ -1,0 +1,45 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHarness } from "./server.mjs";
+import { parseWebOrigins } from "./lib/web-connector.mjs";
+const origin="https://test.example", token="a".repeat(64), modelSha256="b".repeat(64);
+test("exact HTTPS origins",()=>{
+ assert.deepEqual(parseWebOrigins(origin+","+origin),[origin]);
+ for(const x of ["http://test.example","https://test.example/path","https://*.example","https://user@test.example","https://test.example/"])assert.throws(()=>parseWebOrigins(x));
+});
+test("web pairing, scope, inference, replay and revoke",async t=>{
+ let calls=0;
+ const runtime={status:async()=>({available:true,modelId:"test",modelSha256}),infer:async input=>{calls++;assert.equal(input.modelSha256,modelSha256);return {model:"test",modelSha256,content:"Synthetic",durationMs:3,usage:{promptTokens:2,outputTokens:1}};}};
+ const {server}=createHarness({runtime,token,webOrigins:[origin],loadState:async()=>({modules:[]})});
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const base="http://127.0.0.1:"+server.address().port;
+ const web=(path,body,bearer,from=origin)=>fetch(base+"/api/web/v1/"+path,{method:body===undefined?"GET":"POST",headers:{Origin:from,...(body===undefined?{}:{"Content-Type":"application/json"}),...(bearer?{Authorization:"Bearer "+bearer}:{})},body:body===undefined?undefined:JSON.stringify(body)});
+ const admin=(path,body,auth=token)=>fetch(base+"/api/web-admin/"+path,{method:body===undefined?"GET":"POST",headers:{"X-Local-AI-Token":auth,...(body===undefined?{}:{"Content-Type":"application/json"})},body:body===undefined?undefined:JSON.stringify(body)});
+ assert.equal((await web("health",undefined,undefined,"https://wrong.example")).status,403);
+ assert.equal((await web("capabilities",undefined,token)).status,401);
+ assert.equal((await admin("status",undefined,"x")).status,401);
+ assert.equal((await web("pair",{scopes:["module.launch:not-installed"]})).status,409);
+ const response=await web("pair",{scopes:["status","inference"]});assert.equal(response.status,201);
+ const pair=await response.json();assert.equal((await web("pair/claim",{id:pair.id,secret:pair.secret})).status,202);
+ const listing=await (await admin("status")).json();assert.equal(listing.pending[0].code,pair.code);assert.equal(JSON.stringify(listing).includes(pair.secret),false);
+ assert.equal((await admin("decision",{id:pair.id,approve:true,scopes:["status","module.launch:other"]})).status,403);
+ assert.equal((await admin("decision",{id:pair.id,approve:true,scopes:["status","inference"]})).status,200);
+ const claim=await web("pair/claim",{id:pair.id,secret:pair.secret});assert.equal(claim.status,200);const session=await claim.json();
+ assert.equal((await web("pair/claim",{id:pair.id,secret:pair.secret})).status,403);
+ assert.equal((await web("capabilities",undefined,session.token,"https://wrong.example")).status,403);
+ assert.equal((await (await web("capabilities",undefined,session.token)).json()).runtime.modelId,"test");
+ assert.equal((await web("module/launch",{id:"other"},session.token)).status,403);
+ assert.equal((await web("infer",{prompt:"x",maxTokens:513,temperature:0},session.token)).status,400);
+ assert.equal((await (await web("infer",{prompt:"Synthetic test",maxTokens:20,temperature:0},session.token)).json()).content,"Synthetic");
+ assert.equal(calls,1);
+ const info=await (await admin("status")).json();assert.equal(JSON.stringify(info).includes(session.token),false);
+ assert.equal((await admin("revoke",{id:info.sessions[0].id})).status,200);
+ assert.equal((await web("capabilities",undefined,session.token)).status,401);
+ const old=await fetch(base+"/api/status",{headers:{Origin:origin,"X-Local-AI-Token":token}});assert.equal(old.status,403);
+});
+test("disabled by default",async t=>{
+ const {server}=createHarness({runtime:{},token,loadState:async()=>({modules:[]})});
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));t.after(()=>new Promise(resolve=>server.close(resolve)));
+ const r=await fetch("http://127.0.0.1:"+server.address().port+"/api/web/v1/health",{headers:{Origin:origin}});
+ assert.equal(r.status,403);assert.equal(r.headers.get("access-control-allow-origin"),null);
+});

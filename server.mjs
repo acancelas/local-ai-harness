@@ -6,6 +6,7 @@ import { totalmem,freemem,arch,platform,availableParallelism,cpus } from "node:o
 import { API_VERSION,PORT,MAX_BODY,assert,id,assetPath } from "./lib/contracts.mjs";
 import { home,readState,configuration,moduleAsset,publicModules } from "./lib/state.mjs";
 import { Runtime,readKey } from "./lib/runtime.mjs";
+import { createWebConnector,parseWebOrigins } from "./lib/web-connector.mjs";
 
 const MIME={".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".mjs":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8",".json":"application/json",".svg":"image/svg+xml",".png":"image/png",".jpg":"image/jpeg",".webp":"image/webp"};
 const PUBLIC_ERRORS=new Set(["INVALID_MESSAGES","INVALID_MESSAGE","INVALID_MESSAGE_LENGTH","INVALID_PARAMETERS","INVALID_ID","INVALID_SHA256","UNSUPPORTED_SCHEMA","INVALID_SCHEMA_PROPERTIES","INVALID_SCHEMA_REQUIRED","INVALID_SCHEMA_ITEMS","INVALID_SCHEMA_ADDITIONAL","INVALID_SCHEMA_BOUND","INVALID_SCHEMA_ENUM","INVALID_SCHEMA_CONST","INVALID_SCHEMA_PROPERTY","INVALID_SCHEMA_ANNOTATION","SCHEMA_TOO_LARGE","NO_ACTIVE_MODEL","MODEL_NOT_ACTIVE","MODEL_SHA_MISMATCH","RUNTIME_QUEUE_FULL","RUNTIME_UNAVAILABLE","RUNTIME_NOT_CONFIGURED_OR_STOPPED","RUNTIME_MODEL_MISMATCH","RUNTIME_TIMEOUT","RUNTIME_RESPONSE_INVALID","RUNTIME_RESPONSE_INCOMPLETE","RUNTIME_JSON_INVALID","RUNTIME_SCHEMA_VIOLATION","RUNTIME_RESPONSE_TOO_LARGE","MODULE_CHANGED_REAPPROVE","ASSET_NOT_DECLARED","INVALID_ASSET_PATH","INVALID_JSON","BODY_TOO_LARGE","INVALID_TOKENIZER_TEXT","TOKENIZER_UNAVAILABLE","TOKENIZER_RESPONSE_INVALID"]);
@@ -30,8 +31,9 @@ function launcher(state,note=""){
  }).join("");
  return '<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Local AI API</title><body><main><h1>Local AI API</h1><p>El núcleo funciona sin frontal. Instala y selecciona un módulo visual con la CLI.</p>'+(note?'<p>'+escapeHtml(note)+'</p>':'')+(rows?'<h2>Módulos instalados</h2><ul>'+rows+'</ul>':'<p>No hay módulos visuales registrados.</p>')+'<p><code>node cli.mjs module home --id ID</code></p><p><code>node cli.mjs help</code></p></main></body></html>';
 }
-export function createHarness({runtime,loadState=()=>readState(),token=randomBytes(32).toString("hex"),serviceKey=null,uiKey=null,internal=false,port=PORT}={}){
+export function createHarness({runtime,loadState=()=>readState(),token=randomBytes(32).toString("hex"),serviceKey=null,uiKey=null,internal=false,port=PORT,webOrigins=[]}={}){
  assert(/^[a-f0-9]{64}$/.test(token),"INVALID_TOKEN");
+ const connector=createWebConnector({origins:internal&&!uiKey?[]:webOrigins,runtime,loadState,moduleAsset});
  const server=http.createServer(async(req,res)=>{
   const actualPort=server.address()?.port||port,authority="127.0.0.1:"+actualPort;
   const host=req.headers.host,path=req.url?.split("?")[0];
@@ -44,6 +46,7 @@ export function createHarness({runtime,loadState=()=>readState(),token=randomByt
     return send(res,404,{error:"NOT_FOUND"});
    }catch(e){const code=errorCode(e);return send(res,code==="RUNTIME_QUEUE_FULL"?429:code.startsWith("INVALID")||code==="UNSUPPORTED_SCHEMA"?400:503,{error:code});}
   }
+  if(path?.startsWith("/api/web/v1/"))return connector.handle(req,res,{authority,path,body});
   if(host!==authority||(req.headers.origin&&req.headers.origin!=="http://"+authority)||req.headers["sec-fetch-site"]==="cross-site")return send(res,403,{error:"LOCAL_ORIGIN_REQUIRED"});
   if(internal){
    // A Host header alone is not authentication inside a container network.
@@ -76,6 +79,7 @@ export function createHarness({runtime,loadState=()=>readState(),token=randomByt
     return send(res,200,b,MIME[extname(name)]);
    }
    if(!safeEqual(req.headers["x-local-ai-token"],token))return send(res,401,{error:"SESSION_TOKEN_REQUIRED"});
+   if(path?.startsWith("/api/web-admin/"))return connector.admin(req,res,{path,body});
    if(req.method==="GET"&&path==="/api/status"){
     const state=await loadState(),status=await runtime.status();return send(res,200,{apiVersion:API_VERSION,provider:"llama.cpp",modules:publicModules(state),homeModule:state.homeModule??null,...status,error:status.available?null:"RUNTIME_UNAVAILABLE",device:device(),cloudFallback:false});
    }
@@ -105,7 +109,8 @@ async function main(){
  if(uiKey)assert(/^[a-f0-9]{64}$/.test(uiKey)&&uiKey!==serviceKey,"INVALID_UI_KEY");
  const runtime=new Runtime(config,{dir,internal});
  try{await runtime.start();}catch(e){runtime.failure=errorCode(e);console.error("Runtime not ready; API and registered modules remain available. Check configuration and verified files.");}
- const {server,token}=createHarness({runtime,loadState:()=>readState(dir),internal,serviceKey,uiKey});
+ const webOrigins=process.env.LOCAL_AI_WEB_CONNECTOR==="1"?parseWebOrigins(process.env.LOCAL_AI_WEB_ORIGINS):[];
+ const {server,token}=createHarness({runtime,loadState:()=>readState(dir),internal,serviceKey,uiKey,webOrigins});
  const shutdown=async()=>{server.close();await runtime.stop();};
  process.once("SIGINT",()=>{void shutdown();});process.once("SIGTERM",()=>{void shutdown();});
  server.on("error",async()=>{console.error("Unable to start Local AI on port 4178.");await runtime.stop();process.exitCode=1;});
