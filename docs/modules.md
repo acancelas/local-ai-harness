@@ -11,3 +11,5 @@ Entry HTML includes a meta element with name local-ai-token and content __SESSIO
 The registry stores the manifest and UI file digests, not model or module code copies. Install is explicit local registration. Unregister leaves source data intact. A changed source manifest or asset is rejected until explicitly registered again. The owner of the source checkout must protect it from untrusted modification.
 
 No public registry server is required. The personal website can link to reviewed releases and guides; the core has no automatic download or update behavior.
+
+The core includes only a minimal launcher, no complete front. Register any reviewed browser module with `--home` or select it via `node cli.mjs module home --id ID`. Clear selection with `--clear`; removing the home module restores the launcher. Modules still run independently through their own URLs. The launcher never contains the session token; the approved module entry receives it after the existing access checks.

@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { createHarness } from "./server.mjs";
 import { inference,checkSchema,matches,manifest } from "./lib/contracts.mjs";
-import { registerModule,moduleAsset,unregisterModule,registerModel,removeModel } from "./lib/state.mjs";
-import { Runtime,runtimeOrigin } from "./lib/runtime.mjs";
+import { registerModule,moduleAsset,unregisterModule,registerModel,removeModel,selectHomeModule } from "./lib/state.mjs";
+import { Runtime,runtimeOrigin,normalizeTokens,runtimeTimings } from "./lib/runtime.mjs";
 
 test("core starts without runtime or modules; auth and Host guard",async()=>{
  const state={version:1,modules:[],models:[],activeModel:null,runtime:{mode:"disabled"}};
@@ -16,7 +16,7 @@ test("core starts without runtime or modules; auth and Host guard",async()=>{
  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
  const url="http://127.0.0.1:"+server.address().port;
  try{
-  const page=await fetch(url);assert.equal(page.status,200);assert.match(await page.text(),/Solo lo que necesitas/);
+  const page=await fetch(url);assert.equal(page.status,200);const initial=await page.text();assert.match(initial,/El núcleo funciona sin frontal/);assert.doesNotMatch(initial,new RegExp(token));
   assert.equal((await fetch(url+"/api/status")).status,401);
   assert.equal((await fetch(url+"/api/status",{headers:{"X-Local-AI-Token":token,Origin:"https://example.invalid"}})).status,403);
   const status=await (await fetch(url+"/api/status",{headers:{"X-Local-AI-Token":token}})).json();
@@ -81,7 +81,43 @@ test("optional internal dashboard does not leak session token without distinct U
  try{
   const blocked=await fetch(url);assert.equal(blocked.status,401);assert.equal((await blocked.text()).includes(token),false);
   const authorization="Basic "+Buffer.from("local-ai:"+uiKey).toString("base64");
-  const page=await fetch(url,{headers:{Authorization:authorization}});assert.equal(page.status,200);assert.match(await page.text(),new RegExp(token));
+  const page=await fetch(url,{headers:{Authorization:authorization}});assert.equal(page.status,200);assert.doesNotMatch(await page.text(),new RegExp(token));
   const status=await fetch(url+"/api/status",{headers:{Authorization:authorization,"X-Local-AI-Token":token}});assert.equal(status.status,200);
  }finally{await new Promise(resolve=>server.close(resolve));}
+});
+
+test("optional home module redirects, unregister restores launcher, and no secret in launcher",async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"local-ai-front-")),token="d".repeat(64),state={modules:[],models:[],runtime:{mode:"disabled"}};
+ const runtime=new Runtime(state);
+ const {server}=createHarness({runtime,loadState:async()=>state,token,port:0});
+ await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));const url="http://127.0.0.1:"+server.address().port;
+ try{
+  const manifest={id:"test.explorer",name:"Example <script>",publisher:"Test",version:"0.2.1",apiVersion:"0.2.0",capabilities:["learning"],permissions:{network:false},ui:{entry:"index.html",files:["index.html"]}};
+  await writeFile(join(dir,"module.json"),JSON.stringify(manifest));await writeFile(join(dir,"index.html"),"<meta name='local-ai-token' content='__SESSION_TOKEN__'>");
+  await registerModule(state,dir);
+  const launcher=await (await fetch(url)).text();assert.match(launcher,/Example &lt;script&gt;/);assert.doesNotMatch(launcher,new RegExp(token));
+  selectHomeModule(state,manifest.id);const redirect=await fetch(url,{redirect:"manual"});assert.equal(redirect.status,303);assert.equal(redirect.headers.get("location"),"/modules/test.explorer/index.html");
+  assert.match(await (await fetch(url)).text(),new RegExp(token));
+  await writeFile(join(dir,"index.html"),"changed");assert.match(await (await fetch(url)).text(),/no está disponible/);
+  unregisterModule(state,manifest.id);assert.equal(state.homeModule,null);assert.match(await (await fetch(url)).text(),/No hay módulos visuales/);
+  assert.throws(()=>selectHomeModule(state,"missing"),/MODULE_UI_REQUIRED/);
+ }finally{await new Promise(resolve=>server.close(resolve));await rm(dir,{recursive:true,force:true});}
+});
+test("token pieces preserve actual ids and invalid UTF-8 bytes; missing metrics stay null",()=>{
+ assert.deepEqual(normalizeTokens({tokens:[{id:12,piece:" hola"},{id:13,piece:[195] },14]}),{count:3,tokens:[{id:12,piece:" hola",bytes:null},{id:13,piece:null,bytes:[195]},{id:14,piece:null,bytes:null}]});
+ assert.throws(()=>normalizeTokens({tokens:[{id:1,piece:[999]}]}),/TOKENIZER_RESPONSE_INVALID/);
+ assert.deepEqual(runtimeTimings({}),{promptMs:null,generationMs:null,generationTokensPerSecond:null});
+ assert.equal(runtimeTimings({timings:{predicted_per_second:12.5}}).generationTokensPerSecond,12.5);
+});
+test("tokenization uses same local runtime, queues and explicit raw-text settings",async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"local-ai-tokenizer-"));
+ try{
+  const file=join(dir,"model.gguf"),keyFile=join(dir,"key"),data=Buffer.from("fixture");await writeFile(file,data);await writeFile(keyFile,"a".repeat(64));const digest=createHash("sha256").update(data).digest("hex");
+  const config={models:[{id:"demo",file,sha256:digest,servedId:"demo"}],activeModel:"demo",runtime:{mode:"attached",origin:"http://127.0.0.1:8081",keyFile}};
+  const request=async(origin,key,path,opts)=>{if(path==="/v1/models")return {data:[{id:"demo",meta:{n_params:42}}]};if(path==="/props")return {default_generation_settings:{n_ctx:4096}};assert.equal(path,"/tokenize");assert.deepEqual(opts.body,{content:" hola",add_special:false,parse_special:false,with_pieces:true});return {tokens:[{id:12,piece:" hola"}]};};
+  const r=new Runtime(config,{dir,request});await r.start();
+  const result=await r.tokenize({text:" hola"});assert.equal(result.count,1);assert.equal(result.modelSha256,digest);assert.equal(result.includesChatTemplate,false);assert.equal(r.pending,0);
+  const info=await r.inspect();assert.equal(info.contextTokens,4096);assert.equal(info.contextSource,"runtime");assert.equal(info.parameters,42);
+  await assert.rejects(()=>r.tokenize({text:""}),/INVALID_TOKENIZER_TEXT/);
+ }finally{await rm(dir,{recursive:true,force:true});}
 });

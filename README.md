@@ -1,6 +1,6 @@
 # Local AI Harness · minimal modular core
 
-Developer preview 0.2.0 by Alejandro Cancelas. One local language runtime per installation, independent of optional modules. No proprietary lab or AuditorIA implementation, datasets or prompts are included. No Ollama dependency; llama.cpp is the initial provider. No npm dependencies; Node.js 22+ is required for this source preview.
+Developer preview, API 0.2.0 by Alejandro Cancelas. One local language runtime per installation, independent of optional modules. No proprietary lab or AuditorIA implementation, datasets or prompts are included. No Ollama dependency; llama.cpp is the initial provider. No npm dependencies; Node.js 22+ is required for this source preview.
 
 ## Start with nothing installed
 
@@ -12,7 +12,7 @@ node --test
 node server.mjs
 ```
 
-Open http://127.0.0.1:4178. The dashboard starts with no models and no modules. No SDK, Git checkout of another repo, Clerk login, runtime or network connection is required to open it. Stop with Ctrl+C.
+Open http://127.0.0.1:4178. The minimal module launcher starts with no models and no modules. No full graphical frontend is included in the core. No SDK, Git checkout of another repo, Clerk login, runtime or network connection is required to start the API and launcher. Stop with Ctrl+C.
 
 ## Reuse a model instead of downloading it twice
 
@@ -49,7 +49,7 @@ node cli.mjs module install --path "../local-ai-module-meetings" --trust
 node cli.mjs module remove --id acancelas.private-chat
 ```
 
-The dashboard reads installed manifests dynamically. No module is hardcoded; the UI exists even when none are installed. Browser modules use local static assets pinned by SHA-256 at registration, and changed assets must be explicitly reapproved. CLI and external-app entries supply instructions; the core does not launch arbitrary native module code. Removal unregisters the module, not its checkout or documents. The SDK is for developers and optional CLI clients, not a dependency of the core. See [module contract](docs/modules.md).
+The minimal launcher reads installed manifests dynamically. No module is hardcoded. Install a browser module and optionally make it the home module. The full educational frontend is separate. Browser modules use local static assets pinned by SHA-256 at registration, and changed assets must be explicitly reapproved. CLI and external-app entries supply instructions; the core does not launch arbitrary native module code. Removal unregisters the module, not its checkout or documents. The SDK is for developers and optional CLI clients, not a dependency of the core. See [module contract](docs/modules.md).
 
 ## API and security
 
@@ -67,3 +67,16 @@ This is source-based installation, not a signed desktop installer, model downloa
 ## QA
 
 Run node --test on a real Node 22+ checkout. Mock tests do not establish model quality, offline guarantees or compatibility with a specific llama-server binary. Keep the existing lab intact until its migration smoke tests pass.
+
+
+## Optional frontends and Explorer API
+
+Install a trusted browser module with `--home` to open it at the root URL. An already registered module can be selected with `node cli.mjs module home --id ID`; use `--clear` to return to the minimal launcher. Removing the selected home module also restores the launcher. Native and container authentication rules remain unchanged. Core never needs any frontend or browser to execute inference.
+
+- GET /api/explore/info: registered models (no paths or secret contents), active runtime information, reported context and metadata when available, OS-visible memory and processor information, modules. Missing fields are null. Container figures are not necessarily physical host figures. Core RSS is not llama.cpp memory.
+- POST /api/tokenize: {"text":"example"}; raw-text token IDs and pieces from the loaded llama.cpp tokenizer. This excludes chat template and special tokens. Byte fragments are returned separately. An unsupported tokenizer fails explicitly, without simulated tokens.
+- POST /api/infer: existing API unchanged; optional reported runtime timings are returned as nullable fields. Use completion usage and request duration to evaluate actual observations; no inference of hidden reasoning.
+- Managed mode supports CLI --context (512–32768; default 4096) after hardware validation and a restart. Attached mode uses the external runtime's own context; no runtime reconfiguration from a browser.
+
+These are additive API 0.2.0 capabilities. There is deliberately no browser API for arbitrary file access, starting executables, registry writes or installing modules. Trusted same-origin modules share local API access and are not a sandbox. See the upstream llama.cpp server API documentation for tokenizer and read-only props: https://github.com/ggml-org/llama.cpp/tree/master/tools/server.
+
