@@ -80,3 +80,8 @@ Install a trusted browser module with `--home` to open it at the root URL. An al
 
 These are additive API 0.2.0 capabilities. There is deliberately no browser API for arbitrary file access, starting executables, registry writes or installing modules. Trusted same-origin modules share local API access and are not a sandbox. See the upstream llama.cpp server API documentation for tokenizer and read-only props: https://github.com/ggml-org/llama.cpp/tree/master/tools/server.
 
+
+
+## Optional host preparation and coding evaluation
+
+Use the non-mutating `node tools/host-preflight.mjs plan` and `diagnose` for a new or existing Windows/WSL/Linux host. The optional operator CLI also verifies recovery-artifact integrity, runs explicitly approved llama-bench CPU/GPU tests, imports separately measured NPU results, evaluates synthetic coding questions through the native API and prints a candidate local agent provider configuration. None of these commands installs or deploys software. See [the staged preparation and recovery guide](docs/host-preflight.md). Hardware, offline operation and agent capabilities remain unverified until real host acceptance.
