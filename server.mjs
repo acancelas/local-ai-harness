@@ -105,7 +105,7 @@ async function main(){
  const uiKey=internal&&process.env.LOCAL_AI_UI_KEY_FILE?await readKey(process.env.LOCAL_AI_UI_KEY_FILE):null;
  if(uiKey)assert(/^[a-f0-9]{64}$/.test(uiKey)&&uiKey!==serviceKey,"INVALID_UI_KEY");
  const runtime=new Runtime(config,{dir,internal});
- try{await runtime.start();}catch(e){runtime.failure=errorCode(e);console.error("Runtime not ready; API and registered modules remain available. Check configuration and verified files.");}
+ try{await runtime.start();}catch(e){runtime.failure=errorCode(e);console.error("Runtime not ready ("+(/^E[A-Z0-9]+$/.test(e?.code)?e.code:runtime.failure)+"); API and registered modules remain available. An attached runtime is retried. Check configuration and verified files.");}
  const {server,token}=createHarness({runtime,loadState:()=>readState(dir),internal,serviceKey,uiKey});
  const shutdown=async()=>{server.close();await runtime.stop();};
  process.once("SIGINT",()=>{void shutdown();});process.once("SIGTERM",()=>{void shutdown();});

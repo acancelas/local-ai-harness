@@ -47,6 +47,7 @@ test("structured contract rejects unsupported schemas and validates outputs",()=
  assert.throws(()=>checkSchema({type:"object",$ref:"https://example.invalid"}));
  assert.throws(()=>inference({messages:[{role:"tool",content:"x"}]}));
  assert.throws(()=>runtimeOrigin("https://example.invalid:443"));assert.throws(()=>runtimeOrigin("http://private-ai:8080"));assert.equal(runtimeOrigin("http://private-ai:8080",true).hostname,"private-ai");
+ assert.equal(runtimeOrigin("http://host.docker.internal:8097",true).port,"8097");assert.throws(()=>runtimeOrigin("http://host.docker.internal:8097"));assert.throws(()=>runtimeOrigin("http://host.docker.internal.example:8097",true));
 });
 test("attached llama adapter shares a runtime; schema failure is closed",async()=>{
  const dir=await mkdtemp(join(tmpdir(),"local-ai-runtime-"));
