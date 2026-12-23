@@ -47,6 +47,7 @@ test("structured contract rejects unsupported schemas and validates outputs",()=
  assert.throws(()=>checkSchema({type:"object",$ref:"https://example.invalid"}));
  assert.throws(()=>inference({messages:[{role:"tool",content:"x"}]}));
  assert.throws(()=>runtimeOrigin("https://example.invalid:443"));assert.throws(()=>runtimeOrigin("http://private-ai:8080"));assert.equal(runtimeOrigin("http://private-ai:8080",true).hostname,"private-ai");
+ assert.equal(runtimeOrigin("http://host.docker.internal:8097",true).port,"8097");assert.throws(()=>runtimeOrigin("http://host.docker.internal:8097"));assert.throws(()=>runtimeOrigin("http://host.docker.internal.example:8097",true));
 });
 test("attached llama adapter shares a runtime; schema failure is closed",async()=>{
  const dir=await mkdtemp(join(tmpdir(),"local-ai-runtime-"));
@@ -119,5 +120,70 @@ test("tokenization uses same local runtime, queues and explicit raw-text setting
   const result=await r.tokenize({text:" hola"});assert.equal(result.count,1);assert.equal(result.modelSha256,digest);assert.equal(result.includesChatTemplate,false);assert.equal(r.pending,0);
   const info=await r.inspect();assert.equal(info.contextTokens,4096);assert.equal(info.contextSource,"runtime");assert.equal(info.parameters,42);
   await assert.rejects(()=>r.tokenize({text:""}),/INVALID_TOKENIZER_TEXT/);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test("schema subset accepts nullable types, unions, unique items and safe patterns",()=>{
+ const nullable={type:["string","null"],enum:["a",null]};checkSchema(nullable);
+ assert.equal(matches(nullable,null),true);assert.equal(matches(nullable,"a"),true);assert.equal(matches(nullable,"b"),false);
+ const days={type:["integer","null"],minimum:1,maximum:14};checkSchema(days);
+ assert.equal(matches(days,null),true);assert.equal(matches(days,15),false);assert.equal(matches(days,"1"),false);
+ const enumWithoutNull={type:["string","null"],enum:["a"]};checkSchema(enumWithoutNull);assert.equal(matches(enumWithoutNull,null),false);
+ const union={anyOf:[{type:"string",maxLength:2},{type:"null"}]};checkSchema(union);
+ assert.equal(matches(union,null),true);assert.equal(matches(union,"ab"),true);assert.equal(matches(union,"abc"),false);
+ const facts={type:"array",uniqueItems:true,items:{type:"string",pattern:"^fact_[0-9]+$"}};checkSchema(facts);
+ assert.equal(matches(facts,["fact_1","fact_2"]),true);assert.equal(matches(facts,["fact_1","fact_1"]),false);assert.equal(matches(facts,["fact_x"]),false);
+ const objects={type:"array",uniqueItems:true,items:{type:"object",properties:{a:{type:"integer"},b:{type:"integer"}}}};checkSchema(objects);
+ assert.equal(matches(objects,[{a:1,b:2},{b:2,a:1}]),false);
+ checkSchema({type:"string",pattern:"^\\d{4}-\\d{2}-\\d{2}$"});
+ for(const pattern of ["^(a+)+$","^a|b$","a+","^a*a*$","^[a$","^(a)\\1$","^a{2,}b+$"])assert.throws(()=>checkSchema({type:"string",pattern}),/INVALID_SCHEMA_PATTERN/,pattern);
+ for(const s of [{type:["string","integer"]},{type:["null","string"]},{type:[]},{anyOf:[]},{anyOf:[{type:"null"}],type:"string"},{anyOf:[{type:"string",format:"uri"}]},{}])assert.throws(()=>checkSchema(s),/UNSUPPORTED_SCHEMA/);
+ assert.throws(()=>checkSchema({type:"integer",pattern:"^1$"}));assert.throws(()=>checkSchema({type:"string",uniqueItems:true}));
+});
+test("measure counts the same envelope as infer without generating, through the service route",async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"local-ai-measure-"));
+ try{
+  const file=join(dir,"demo.gguf"),keyFile=join(dir,"key"),data=Buffer.from("fixture");await writeFile(file,data);await writeFile(keyFile,"a".repeat(64));
+  const digest=createHash("sha256").update(data).digest("hex"),sent={};let broken=false;
+  const request=async(_o,_k,path,opts)=>{
+   if(path==="/v1/models")return {data:[{id:"existing-demo"}]};
+   if(path==="/props")return broken?{}:{default_generation_settings:{n_ctx:4096}};
+   sent[path]=opts.body;
+   return path.endsWith("/input_tokens")?{input_tokens:24}:{choices:[{finish_reason:"stop",message:{content:'{"answer":"ok"}'}}]};
+  };
+  const runtime=new Runtime({models:[{id:"demo",file,sha256:digest,servedId:"existing-demo"}],activeModel:"demo",runtime:{mode:"attached",origin:"http://127.0.0.1:8081",keyFile}},{dir,request});
+  await runtime.start();
+  const input={modelSha256:digest,messages:[{role:"user",content:"synthetic"}],maxTokens:32,schema:{type:"object",required:["answer"],properties:{answer:{type:"string"}}}};
+  assert.deepEqual(await runtime.measure(input),{model:"demo",modelSha256:digest,contextTokens:4096,inputTokens:24,maxOutputTokens:32,includesChatTemplate:true});
+  assert.deepEqual(Object.keys(sent),["/v1/chat/completions/input_tokens"]);
+  await runtime.infer(input);assert.deepEqual(sent["/v1/chat/completions"],sent["/v1/chat/completions/input_tokens"]);
+  await assert.rejects(()=>runtime.measure({...input,modelSha256:"0".repeat(64)}),/MODEL_NOT_ACTIVE/);
+  const serviceKey="b".repeat(64),{server}=createHarness({runtime,loadState:async()=>({modules:[]}),token:"c".repeat(64),serviceKey,internal:true,port:0});
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));const port=server.address().port,{request:send}=await import("node:http");
+  const post=key=>new Promise((resolve,reject)=>{const body=JSON.stringify(input);const req=send({host:"127.0.0.1",port,path:"/api/service/measure",method:"POST",headers:{Host:"local-ai-harness:"+port,Authorization:"Bearer "+key,"Content-Type":"application/json","Content-Length":Buffer.byteLength(body)}},res=>{let raw="";res.on("data",b=>raw+=b);res.on("end",()=>resolve([res.statusCode,JSON.parse(raw)]));});req.on("error",reject);req.end(body);});
+  try{
+   assert.equal((await post("d".repeat(64)))[0],401);
+   const [status,result]=await post(serviceKey);assert.equal(status,200);assert.equal(result.inputTokens,24);
+   broken=true;assert.deepEqual(await post(serviceKey),[503,{error:"RUNTIME_RESPONSE_INVALID"}]);
+  }finally{await new Promise(resolve=>server.close(resolve));}
+  assert.equal(runtime.pending,0);await runtime.stop();
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test("attached runtime recovers from a failed start, spaces retries and verifies once",async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"local-ai-recover-"));
+ try{
+  const file=join(dir,"demo.gguf"),keyFile=join(dir,"key"),data=Buffer.from("fixture");await writeFile(keyFile,"a".repeat(64));
+  const digest=createHash("sha256").update(data).digest("hex");
+  const runtime=new Runtime({models:[{id:"demo",file,sha256:digest,servedId:"existing-demo"}],activeModel:"demo",runtime:{mode:"attached",origin:"http://127.0.0.1:8081",keyFile}},{dir,request:async()=>({data:[{id:"existing-demo"}]})});
+  try{await runtime.start();assert.fail("must not start without its file");}catch{runtime.failure="LOCAL_OPERATION_FAILED";}
+  assert.equal((await runtime.status()).available,false);
+  await writeFile(file,data);
+  assert.equal((await runtime.status()).available,false,"no retry before the pause ends");
+  runtime.retryAt=0;let hashes=0;const verifyFile=runtime.verifyFile.bind(runtime);runtime.verifyFile=()=>{hashes++;return verifyFile();};
+  assert.deepEqual((await Promise.all([runtime.verify(),runtime.verify()])).length,2);assert.equal(hashes,1);
+  assert.equal((await runtime.status()).available,true);assert.equal(runtime.failure,null);
+  await writeFile(file,"tampered");runtime.failure="LOCAL_OPERATION_FAILED";runtime.retryAt=0;
+  assert.equal((await runtime.status()).available,false,"a changed file never recovers");
  }finally{await rm(dir,{recursive:true,force:true});}
 });
