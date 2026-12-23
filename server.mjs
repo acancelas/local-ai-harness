@@ -8,7 +8,7 @@ import { home,readState,configuration,moduleAsset,publicModules } from "./lib/st
 import { Runtime,readKey } from "./lib/runtime.mjs";
 
 const MIME={".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".mjs":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8",".json":"application/json",".svg":"image/svg+xml",".png":"image/png",".jpg":"image/jpeg",".webp":"image/webp"};
-const PUBLIC_ERRORS=new Set(["INVALID_MESSAGES","INVALID_MESSAGE","INVALID_MESSAGE_LENGTH","INVALID_PARAMETERS","INVALID_ID","INVALID_SHA256","UNSUPPORTED_SCHEMA","INVALID_SCHEMA_PROPERTIES","INVALID_SCHEMA_REQUIRED","INVALID_SCHEMA_ITEMS","INVALID_SCHEMA_ADDITIONAL","INVALID_SCHEMA_BOUND","INVALID_SCHEMA_ENUM","INVALID_SCHEMA_CONST","INVALID_SCHEMA_PROPERTY","INVALID_SCHEMA_ANNOTATION","SCHEMA_TOO_LARGE","NO_ACTIVE_MODEL","MODEL_NOT_ACTIVE","MODEL_SHA_MISMATCH","RUNTIME_QUEUE_FULL","RUNTIME_UNAVAILABLE","RUNTIME_NOT_CONFIGURED_OR_STOPPED","RUNTIME_MODEL_MISMATCH","RUNTIME_TIMEOUT","RUNTIME_RESPONSE_INVALID","RUNTIME_RESPONSE_INCOMPLETE","RUNTIME_JSON_INVALID","RUNTIME_SCHEMA_VIOLATION","RUNTIME_RESPONSE_TOO_LARGE","MODULE_CHANGED_REAPPROVE","ASSET_NOT_DECLARED","INVALID_ASSET_PATH","INVALID_JSON","BODY_TOO_LARGE","INVALID_TOKENIZER_TEXT","TOKENIZER_UNAVAILABLE","TOKENIZER_RESPONSE_INVALID"]);
+const PUBLIC_ERRORS=new Set(["INVALID_MESSAGES","INVALID_MESSAGE","INVALID_MESSAGE_LENGTH","INVALID_PARAMETERS","INVALID_ID","INVALID_SHA256","UNSUPPORTED_SCHEMA","INVALID_SCHEMA_PROPERTIES","INVALID_SCHEMA_REQUIRED","INVALID_SCHEMA_ITEMS","INVALID_SCHEMA_ADDITIONAL","INVALID_SCHEMA_BOUND","INVALID_SCHEMA_ENUM","INVALID_SCHEMA_CONST","INVALID_SCHEMA_PROPERTY","INVALID_SCHEMA_ANNOTATION","INVALID_SCHEMA_PATTERN","SCHEMA_TOO_LARGE","NO_ACTIVE_MODEL","MODEL_NOT_ACTIVE","MODEL_SHA_MISMATCH","RUNTIME_QUEUE_FULL","RUNTIME_UNAVAILABLE","RUNTIME_NOT_CONFIGURED_OR_STOPPED","RUNTIME_MODEL_MISMATCH","RUNTIME_TIMEOUT","RUNTIME_RESPONSE_INVALID","RUNTIME_RESPONSE_INCOMPLETE","RUNTIME_JSON_INVALID","RUNTIME_SCHEMA_VIOLATION","RUNTIME_RESPONSE_TOO_LARGE","MODULE_CHANGED_REAPPROVE","ASSET_NOT_DECLARED","INVALID_ASSET_PATH","INVALID_JSON","BODY_TOO_LARGE","INVALID_TOKENIZER_TEXT","TOKENIZER_UNAVAILABLE","TOKENIZER_RESPONSE_INVALID"]);
 function errorCode(e){return PUBLIC_ERRORS.has(e?.message)?e.message:"LOCAL_OPERATION_FAILED";}
 function safeEqual(a,b){return typeof a==="string"&&typeof b==="string"&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));}
 function send(res,code,value,type="application/json; charset=utf-8"){
@@ -41,6 +41,7 @@ export function createHarness({runtime,loadState=()=>readState(),token=randomByt
    try{
     if(req.method==="GET"&&path==="/api/service/status"){const s=await runtime.status();return send(res,s.available?200:503,{...s,error:s.available?null:"RUNTIME_UNAVAILABLE"});}
     if(req.method==="POST"&&path==="/api/service/infer")return send(res,200,await runtime.infer(await body(req)));
+    if(req.method==="POST"&&path==="/api/service/measure")return send(res,200,await runtime.measure(await body(req)));
     return send(res,404,{error:"NOT_FOUND"});
    }catch(e){const code=errorCode(e);return send(res,code==="RUNTIME_QUEUE_FULL"?429:code.startsWith("INVALID")||code==="UNSUPPORTED_SCHEMA"?400:503,{error:code});}
   }
